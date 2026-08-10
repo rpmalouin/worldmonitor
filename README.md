@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) | [日本語](README.ja-JP.md)
 
+> **Fork / derivation** of the original [**koala73/worldmonitor**](https://github.com/koala73/worldmonitor) by Elie Habib, maintained with a focus on hardened self-hosting in homelab Docker environments. Upstream credit, issues, and the canonical codebase belong to the original author and repository.
+
 **Real-time global intelligence dashboard** — AI-powered news aggregation, geopolitical monitoring, and infrastructure tracking in a unified situational awareness interface.
 
 [![GitHub stars](https://img.shields.io/github/stars/koala73/worldmonitor?style=social)](https://github.com/koala73/worldmonitor/stargazers)
@@ -101,6 +103,39 @@ npm run dev:energy     # energy.worldmonitor.app
 ```
 
 See the **[self-hosting guide](https://www.worldmonitor.app/docs/getting-started)** for deployment options (Vercel, Docker, static).
+
+---
+
+## Self-Hosted with Docker
+
+Run the full stack — dashboard, Redis, REST proxy, and the AIS relay — in your homelab with Docker Compose:
+
+```bash
+git clone https://github.com/koala73/worldmonitor.git
+cd worldmonitor
+cp .env.example .env
+# add your API keys and generate the 3 required secrets (table below)
+docker compose up -d --build
+./scripts/run-seeders.sh   # populate the data panels
+```
+
+Open `http://localhost:3000`.
+
+**Required secrets** — the stack fails closed (refuses to start) if any is missing or empty; no shipped defaults:
+
+| Secret | Purpose | Generate with |
+|---|---|---|
+| `REDIS_PASSWORD` | Redis AUTH password (`--requirepass`) | `openssl rand -hex 32` |
+| `REDIS_TOKEN` | Bearer token for the Redis REST proxy | `openssl rand -hex 32` |
+| `RELAY_SHARED_SECRET` | Authenticates every request between the dashboard and the AIS relay | `openssl rand -hex 32` |
+
+**Secure by default.** The compose file ships hardened: the dashboard binds to `127.0.0.1` only (to reach it from other machines on your LAN, set `WM_BIND_IP` — e.g. your host's LAN address — and optional `WM_PORT` in `.env`; the dashboard has no auth wall of its own, so put a reverse proxy / forward-auth in front when exposing it beyond your trusted network). Every container runs a read-only rootfs with writes confined to a `/tmp` tmpfs, drops all Linux capabilities except the minimum each process needs (`CHOWN`/`SETUID`/`SETGID` for Redis, `NET_BIND_SERVICE` for the port-80 proxy), refuses to acquire new privileges, and caps process counts to contain runaway workers.
+
+**Local AI.** The dashboard runs fully on a local Ollama instance (`OLLAMA_API_URL=http://<host>:11434`, `OLLAMA_MODEL=qwen3:14b`) — no cloud spend. The provider fallback order is free-first: **Ollama → Groq → OpenRouter**, so a self-hosted instance only touches a paid quota if every cheaper provider fails. Point `OLLAMA_MODEL` at anything you have pulled (`gemma3:12b`, `llama3.1:8b`, `qwen3:8b`, …).
+
+**Data.** Most panels are populated by the host-side seeder suite (`./scripts/run-seeders.sh`), which sources its bearer token from `.env` automatically and writes through the REST proxy on `127.0.0.1:8079`. The AIS relay also inline-seeds market, military, corridor, and spending data on its own cadence. `/api/health` reporting `EMPTY`/`UNHEALTHY` keys is expected until a seeder has written them.
+
+See [SELF_HOSTING.md](SELF_HOSTING.md) for API-key wiring, per-seeder tuning, cron scheduling, and troubleshooting.
 
 ---
 

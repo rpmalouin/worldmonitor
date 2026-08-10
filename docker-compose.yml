@@ -8,6 +8,14 @@
 #   docker compose up -d --build
 #
 # The app will be available at http://localhost:3000
+#
+# Hardening defaults (all overrideable via .env with WM_BIND_IP / WM_PORT):
+#   - Dashboard binds 127.0.0.1 only. To expose on the LAN (behind a reverse
+#     proxy / forward-auth), set WM_BIND_IP=0.0.0.0 in .env — the dashboard has
+#     no external auth wall of its own.
+#   - Containers run with a read-only rootfs (writes confined to /tmp tmpfs),
+#     drop ALL Linux capabilities except those each process legitimately needs,
+#     refuse to acquire new privileges, and cap the process count.
 # =============================================================================
 
 services:
@@ -19,7 +27,23 @@ services:
     image: worldmonitor:latest
     container_name: worldmonitor
     ports:
-      - "${WM_PORT:-3000}:8080"
+      # Loopback-only by default. Set WM_BIND_IP=0.0.0.0 in .env to reach the
+      # dashboard from other hosts on the LAN (do so only behind a proxy/auth).
+      - "${WM_BIND_IP:-127.0.0.1}:${WM_PORT:-3000}:8080"
+    # Read-only rootfs: no writes except the /tmp tmpfs (nginx temp dirs, the
+    # sidecar's rendered nginx.conf, supervisord pidfile all live in /tmp).
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Drop all capabilities — appuser runs nginx + node on unprivileged ports
+    # (8080 / 46123) and needs no Linux capabilities to serve them.
+    cap_drop:
+      - ALL
+    # Prevent privilege escalation via setuid binaries / execve of privileged helper.
+    security_opt:
+      - no-new-privileges:true
+    # Bound process count so a runaway cluster of Web Workers can't fork unboundedly.
+    pids_limit: 256
     environment:
       UPSTASH_REDIS_REST_URL: "http://redis-rest:80"
       UPSTASH_REDIS_REST_TOKEN: "${REDIS_TOKEN:?REDIS_TOKEN required — generate with: openssl rand -hex 32}"
@@ -27,7 +51,15 @@ services:
       LOCAL_API_MODE: "docker"
       LOCAL_API_CLOUD_FALLBACK: "false"
       WS_RELAY_URL: "http://ais-relay:3004"
+      # Same secret on app sidecar and relay: authenticates every /api request
+      # the sidecar proxies to the relay (server/_shared/relay.ts).
+      RELAY_SHARED_SECRET: "${RELAY_SHARED_SECRET:?RELAY_SHARED_SECRET required — generate with: openssl rand -hex 32}"
+      RELAY_AUTH_HEADER: "x-relay-key"
       # LLM provider (any OpenAI-compatible endpoint)
+      # Local Ollama first (free), cloud Groq/OpenRouter as fallbacks.
+      OLLAMA_API_URL: "${OLLAMA_API_URL:-}"
+      OLLAMA_API_KEY: "${OLLAMA_API_KEY:-}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
       LLM_API_URL: "${LLM_API_URL:-}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       LLM_MODEL: "${LLM_MODEL:-}"
@@ -68,6 +100,16 @@ services:
       dockerfile: Dockerfile.relay
     image: worldmonitor-ais-relay:latest
     container_name: worldmonitor-ais-relay
+    # Read-only rootfs; the relay keeps no on-container state (OREF_LOCAL_FILE
+    # is off unless OREF_DATA_DIR is set) and writes only to the /tmp tmpfs.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     environment:
       AISSTREAM_API_KEY: "${AISSTREAM_API_KEY:-}"
       FINNHUB_API_KEY: "${FINNHUB_API_KEY:-}"
@@ -77,6 +119,15 @@ services:
       UPSTASH_ALLOW_INSECURE_HTTP: "true"
       UCDP_ACCESS_TOKEN: "${UCDP_ACCESS_TOKEN:-}"
       PORT: "3004"
+      # Fail-closed boot requirement (see .env): the relay refuses to start
+      # without a shared secret; the app presents it on every request.
+      RELAY_SHARED_SECRET: "${RELAY_SHARED_SECRET:?RELAY_SHARED_SECRET required — generate with: openssl rand -hex 32}"
+      RELAY_AUTH_HEADER: "x-relay-key"
+      # Local Ollama for the 15-min news-importance classifier (acts as a
+      # zero-cost primary; OpenRouter/Groq below it are cloud fallbacks).
+      OLLAMA_API_URL: "${OLLAMA_API_URL:-}"
+      OLLAMA_API_KEY: "${OLLAMA_API_KEY:-}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
     depends_on:
       redis-rest:
         condition: service_started
@@ -85,6 +136,22 @@ services:
   redis:
     image: docker.io/redis:7-alpine
     container_name: worldmonitor-redis
+    read_only: true
+    tmpfs:
+      - /tmp
+    # The official redis entrypoint drops from root to the `redis` user via
+    # gosu (SETUID/SETGID) and ensures /data ownership (CHOWN). Persistence
+    # writes land in the redis-data volume, which stays writable under a
+    # read-only rootfs.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
     # --requirepass closes off the network so any future sidecar / compromised
     # dependency added to the worldmonitor network can't read or write cache
     # entries without the password. Defense-in-depth alongside the REST token.
@@ -103,6 +170,19 @@ services:
       dockerfile: Dockerfile.redis-rest
     image: worldmonitor-redis-rest:latest
     container_name: worldmonitor-redis-rest
+    # Already loopback-only on the host:127.0.0.1:8079. Stateless REST→Redis
+    # proxy — no writes beyond the /tmp tmpfs.
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Listens on container port 80 (<1024) as root, so retain NET_BIND_SERVICE.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
     ports:
       - "127.0.0.1:8079:80"
     environment:

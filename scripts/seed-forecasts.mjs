@@ -14660,10 +14660,10 @@ function selectForecastsForEnrichment(predictions, options = {}) {
 }
 
 // ── Phase 2: LLM Scenario Enrichment ───────────────────────
-// openrouter-first since #4944 U6: forecast NARRATIVE (never probabilities —
-// detectors own those) runs DeepSeek V4 Flash with reasoning disabled; groq
-// llama-3.3-70b-versatile is the free-tier/outage fallback. Per-stage
-// FORECAST_LLM_*_PROVIDER_ORDER env still overrides.
+// ollama-first (local, free) since the self-hosted deployment has a LAN Ollama;
+// then groq llama-3.3-70b-versatile on the FREE tier; openrouter DeepSeek V4
+// Flash LAST so the $5-capped quota is only spent when both cheaper providers
+// fail. Per-stage FORECAST_LLM_*_PROVIDER_ORDER env still overrides.
 const FORECAST_LLM_PROVIDERS = [
   // `provider.sort: 'throughput'` makes OpenRouter dispatch to its fastest backend
   // instead of free-routing. Without it the SAME model lands on backends spanning
@@ -14674,17 +14674,20 @@ const FORECAST_LLM_PROVIDERS = [
   // This 25s timeout governs NON-Flash models only (critical_signals overrides this
   // same entry onto google/gemini-2.5-flash and must keep its 25s window). Flash uses
   // its own completion deadline via getLlmAttemptTimeoutMs — see _llm-model-timeouts.
-  { name: 'openrouter', envKey: 'OPENROUTER_API_KEY', apiUrl: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-v4-flash', timeout: 25_000, extraBody: { reasoning: { enabled: false }, provider: OPENROUTER_PROVIDER_ROUTING } },
+  { name: 'ollama', envKey: 'OLLAMA_API_URL', apiUrlFn: (baseUrl) => new URL('/v1/chat/completions', baseUrl).toString(), model: () => process.env.OLLAMA_MODEL || 'llama3.1:8b', headers: (key) => ({ 'Content-Type': 'application/json' }), extraBody: { think: false }, timeout: 30_000 },
   { name: 'groq', envKey: 'GROQ_API_KEY', apiUrl: 'https://api.groq.com/openai/v1/chat/completions', model: 'llama-3.3-70b-versatile', timeout: 20_000 },
+  { name: 'openrouter', envKey: 'OPENROUTER_API_KEY', apiUrl: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-v4-flash', timeout: 25_000, extraBody: { reasoning: { enabled: false }, provider: OPENROUTER_PROVIDER_ROUTING } },
 ];
 
 // market_implications does NOT fall back to groq. Groq's free tier caps at 100k
 // tokens/day and this stage alone needs ~114k (4,749 tokens x 24 hourly runs), so
 // the fallback 429s for most of the day. Reserving 20s of run budget for a provider
 // that returns 429 in 86ms only raises the admission bar and starves the stage.
-// OpenRouter is the primary and, with throughput routing, succeeds 100% of measured
-// runs. Still overridable via FORECAST_LLM_MARKET_IMPLICATIONS_PROVIDER_ORDER.
-const MARKET_IMPLICATIONS_DEFAULT_PROVIDER_ORDER = ['openrouter'];
+// OpenRouter is the secondary and, with throughput routing, succeeds 100% of
+// measured runs. Local Ollama is free with no daily cap, so it is the primary
+// on self-hosted deployments (skipped in cloud where OLLAMA_API_URL is unset).
+// Still overridable via FORECAST_LLM_MARKET_IMPLICATIONS_PROVIDER_ORDER.
+const MARKET_IMPLICATIONS_DEFAULT_PROVIDER_ORDER = ['ollama', 'openrouter'];
 
 // Requested window for DeepSeek-Flash in forecast stages. Kept above the Flash
 // completion cap so the cap (not this) is the binding constraint; the provider
@@ -14815,11 +14818,15 @@ function resolveForecastLlmProviders(options = {}) {
     const provider = FORECAST_LLM_PROVIDERS.find(item => item.name === providerName);
     if (!provider) continue;
     seen.add(providerName);
-    const model = options.modelOverrides?.[provider.name] || provider.model;
+    const model = options.modelOverrides?.[provider.name] || (typeof provider.model === 'function' ? provider.model() : provider.model);
+    const apiUrl = typeof provider.apiUrlFn === 'function'
+      ? provider.apiUrlFn(process.env[provider.envKey])
+      : provider.apiUrl;
     const failFastOnTimeout = isDeepseekV4FlashModel(model);
     providers.push({
       ...provider,
       model,
+      apiUrl,
       // #5246: cut off Flash's 25s stall tail while preserving enough room for
       // the pinned endpoint's observed median completion. Other models are unchanged.
       // Flash is a LONG generation here (max_tokens 2500 => ~1.2-1.9k completion

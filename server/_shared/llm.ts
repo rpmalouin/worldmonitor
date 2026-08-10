@@ -188,11 +188,12 @@ export function stripThinkingTags(text: string): string {
 }
 
 
-// openrouter ahead of groq since #4944: core surfaces run DeepSeek V4 Flash
-// via OpenRouter; groq (llama-3.3-70b-versatile) is the free-tier/outage
-// fallback. Ollama stays first so self-hosted deployments are untouched —
-// it is skipped in cloud where OLLAMA_API_URL is unset.
-const PROVIDER_CHAIN = ['ollama', 'openrouter', 'groq', 'generic'] as const;
+// groq ahead of openrouter: self-hosted stacks run llama-3.3-70b-versatile on
+// the FREE Groq tier before touching the cost-capped OpenRouter Vercel/self-host
+// quota (DeepSeek V4 Flash, $5 cap), keeping every core surface free-first.
+// Ollama stays first so local deployments run without any cloud spend — it is
+// skipped in cloud where OLLAMA_API_URL is unset.
+const PROVIDER_CHAIN = ['ollama', 'groq', 'openrouter', 'generic'] as const;
 const PROVIDER_SET = new Set<string>(PROVIDER_CHAIN);
 
 export interface LlmCallOptions {

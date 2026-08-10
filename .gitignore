@@ -112,3 +112,5 @@ tmp/
 docs/plans/
 docs/brainstorms/
 playground-pricing.html
+# Added by code-review-graph
+.code-review-graph/
