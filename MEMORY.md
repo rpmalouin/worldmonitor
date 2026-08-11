@@ -84,17 +84,34 @@ The Docker Compose stack is the live deployment on this box, not just a dev tool
   opt into the LAN) + `WM_PORT`. **This box runs the dashboard at `http://10.1.10.10:3010`**
   (bound to the LAN interface `enp6s18`; port moved off `3000` because the `dockhand` container
   owns it). The dashboard has no auth wall of its own — LAN-only binding is the exposure surface.
-- **THREE required secrets** (compose fail-closed via `:?` guards): `REDIS_PASSWORD`,
-  `REDIS_TOKEN`, `RELAY_SHARED_SECRET`. The relay refuses to boot without the shared secret and
-  the app presents it on every `x-relay-key` request — wire the SAME value into both the
-  `worldmonitor` and `ais-relay` services. Generate each with `openssl rand -hex 32`. Keep any
-  `#`-containing dotenv values unquoted but verify they survive compose parsing (they do).
+- **FIVE required secrets** (compose fail-closed via `:?` guards): `REDIS_PASSWORD`,
+  `REDIS_TOKEN`, `RELAY_SHARED_SECRET`, `WM_SESSION_SECRET`, `WORLDMONITOR_SEED_REFRESH_KEY`.
+  The relay refuses to boot without the shared secret; the app presents it on every
+  `x-relay-key` request — wire the SAME relay secret into both the `worldmonitor` and
+  `ais-relay` services. `WM_SESSION_SECRET` signs the browser session (without it `POST
+  /api/wm-session` 503s and gated RPC panels — risk scores / CII / strategic risk — go
+  UNAVAILABLE). `WORLDMONITOR_SEED_REFRESH_KEY` authenticates the resilience-ranking refresh and
+  must match in `.env` AND the `worldmonitor` container env. Generate each with
+  `openssl rand -hex 32`. Keep any `#`-containing dotenv values unquoted but verify they survive
+  compose parsing (they do).
 - **Data fills via host-side seeders**: `./scripts/run-seeders.sh` writes the seed-owned keys the
   dashboard reads (it auto-sources `REDIS_TOKEN` from `.env` and targets the REST proxy on
-  `127.0.0.1:8079`). The relay also inline-seeds markets/military/corridor/spending on its own
-  cadence. `/api/health` reporting `UNHEALTHY`/`EMPTY` is normal until seeders populate keys.
+  `127.0.0.1:8079`). The seeders run ON THE HOST and need its node_modules installed
+  (`npm ci`) — without it the AI/risk seeders crash with `ERR_MODULE_NOT_FOUND` and the AI /
+  risk panels stay UNAVAILABLE. After deps: `seed-correlation`, `seed-insights`,
+  `seed-forecasts` (LLM narratives via local Ollama), `seed-military-cii`, `seed-cross-source-signals`,
+  `seed-resilience-static` + `seed-resilience-scores` bring the AI panels live. The relay also
+  inline-seeds markets/military/corridor/spending on its own cadence. `/api/health` reporting
+  `UNHEALTHY`/`EMPTY` is normal until seeders populate keys.
+- **AI panels verified LIVE on this box** (headless Chromium against 10.1.10.10:3010): AI
+  INSIGHTS (LIVE), AI FORECASTS (LIVE · 6), THREAT TIMELINE (LIVE), COUNTRY INSTABILITY (CACHED ·
+  196), STRATEGIC RISK OVERVIEW (CACHED), NEWS (93), WEBCAMS (23); zero empty/loading panels.
 - **LLM is local-first and free-by-default**: Ollama on the LAN (`OLLAMA_API_URL=http://10.1.10.10:11434`,
-  `OLLAMA_MODEL=qwen3:14b`). Provider chain order is `ollama → groq → openrouter` (Free tiers
+  `OLLAMA_MODEL=llama3.1:8b`). MUST use a NON-reasoning instruct model: the app sends
+  `think:false` on utility/classify calls and the qwen3 models ignore it — they spend every
+  token reasoning and return empty content (finish_reason `length`), which silently falls back
+  to cloud. llama3.1:8b is verified; gemma3:12b / gpt-oss:20b are candidate alternatives.
+  Provider chain order is `ollama → groq → openrouter` (Free tiers
   first; OpenRouter is the `$5`-capped last resort). The order is defined in FIVE places —
   keep them in sync when reordering: `server/_shared/llm.ts` (`PROVIDER_CHAIN`),
   `scripts/ais-relay.cjs` (`CLASSIFY_LLM_PROVIDERS`), `scripts/seed-insights.mjs` (`LLM_PROVIDERS`),

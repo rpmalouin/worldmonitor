@@ -21,11 +21,17 @@ npm install
 echo "RELAY_SHARED_SECRET=$(openssl rand -hex 32)" >> .env
 echo "REDIS_PASSWORD=$(openssl rand -hex 32)"      >> .env
 echo "REDIS_TOKEN=$(openssl rand -hex 32)"         >> .env
+echo "WM_SESSION_SECRET=$(openssl rand -hex 32)"   >> .env
+echo "WORLDMONITOR_SEED_REFRESH_KEY=$(openssl rand -hex 32)" >> .env
 
 # 3. Start the stack
 docker compose up -d        # or: uvx podman-compose up -d
 
-# 4. Seed data into Redis
+# 4. Install host deps and seed data into Redis. The seeders run on the HOST
+#    and need their node_modules installed first (npm ci) — without them the
+#    AI data seeders crash with ERR_MODULE_NOT_FOUND and the AI / risk panels
+#    stay UNAVAILABLE.
+npm ci
 ./scripts/run-seeders.sh
 
 # 5. Open the dashboard
@@ -43,10 +49,28 @@ These must be set before `docker compose up -d`, or one of the containers will e
 | `RELAY_SHARED_SECRET` | Authenticates every non-public request the dashboard makes to the AIS relay. The relay refuses to start without it. | `openssl rand -hex 32` |
 | `REDIS_PASSWORD` | Redis AUTH password (`--requirepass`). The Redis container refuses to start without it; the REST proxy uses it in its upstream connection string. | `openssl rand -hex 32` |
 | `REDIS_TOKEN` | Bearer token the REST proxy (`redis-rest`) requires on every request, and the value the app sends as `UPSTASH_REDIS_REST_TOKEN`. The proxy and app containers refuse to start without it. | `openssl rand -hex 32` |
+| `WM_SESSION_SECRET` | Signs the browser `wm-session` cookie. Without it `POST /api/wm-session` 503s, so gated RPC panels (risk scores, CII, strategic risk) show `UNAVAILABLE`. | `openssl rand -hex 32` |
+| `WORLDMONITOR_SEED_REFRESH_KEY` | Authenticates the resilience-ranking recompute (`get-resilience-ranking?refresh=1`). Set the SAME value in `.env` and the `worldmonitor` container env, then run `seed-resilience-scores` for the COUNTRY INSTABILITY / STRATEGIC RISK panels. | `openssl rand -hex 32` |
 
 > Earlier releases shipped `wm-local-token` as a default for the REST token. That default has been removed (#3804) — the proxy was only reachable from `127.0.0.1:8079` so external exposure required a hostile `docker-compose.override.yml`, but any user who flipped that binding to `0.0.0.0` was instantly authenticated by a publicly documented string. Fresh installs and existing clones both need to set `REDIS_TOKEN` and `REDIS_PASSWORD` in `.env` from this release onward.
 
 > Need to bring the relay up without auth for local debugging? Set `I_UNDERSTAND_THIS_DISABLES_AUTH=true` (the deprecated `ALLOW_UNAUTHENTICATED_RELAY=true` is still accepted). The relay will log a loud `[SECURITY]` warning at boot and every 5 minutes, and every non-public route will be reachable by anyone who can hit the port — **never use this on an internet-reachable host.**
+
+## 🤖 Local AI (Ollama)
+
+The dashboard runs fully on a local Ollama instance — no cloud spend. Point the stack at it in `.env`:
+
+```
+OLLAMA_API_URL=http://<host>:11434
+OLLAMA_MODEL=llama3.1:8b
+```
+
+Use a **non-reasoning instruct model** for `OLLAMA_MODEL`. The app sends `think:false` on its
+utility/classify calls, and reasoning models (e.g. the `qwen3` family) **ignore that flag** — they
+spend every token reasoning, return `content: ""` with `finish_reason: "length"`, and the app
+silently falls back to Groq/OpenRouter. `llama3.1:8b`, `gemma3:12b`, and `gpt-oss:20b` are all
+verified to return real content. The provider chain is **Ollama → Groq → OpenRouter**, so the $0
+local path wins and paid quotas are only a last resort.
 
 ## 🔑 API Keys
 

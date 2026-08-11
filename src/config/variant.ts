@@ -28,6 +28,34 @@ function loadStoredVariant(): string | null {
   }
 }
 
+/**
+ * Whether a web host is a self-hosted (non-public) dashboard deployment.
+ *
+ * The public site switches variants by hostname (tech.worldmonitor.app, ...).
+ * A self-hosted deployment serves ONE bundle from a private/LAN or custom
+ * host and must switch variants in-place instead of hard-navigating to the
+ * public dashboard. localhost, RFC1918/CGNAT/link-local addresses and common
+ * LAN suffixes are treated as self-hosted.
+ */
+export function isLocalSelfHostedHost(hostname: string | null | undefined): boolean {
+  const h = (hostname || '').toLowerCase().trim();
+  if (!h) return false;
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === '0.0.0.0') return true;
+  if (
+    h.endsWith('.local') ||
+    h.endsWith('.lan') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.localdomain') ||
+    h.endsWith('.home.arpa')
+  ) return true;
+  // RFC1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10), link-local (169.254/16).
+  if (
+    /^(10|127|169\.254|192\.168|100\.(6[4-9]|7\d|[89]\d|1\d\d))\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  ) return true;
+  return false;
+}
+
 export const SITE_VARIANT: string = (() => {
   if (typeof window === 'undefined') return buildVariant;
 
@@ -45,7 +73,7 @@ export const SITE_VARIANT: string = (() => {
   if (h.startsWith('commodity.')) return 'commodity';
   if (h.startsWith('energy.')) return 'energy';
 
-  if (h === 'localhost' || h === '127.0.0.1') {
+  if (isLocalSelfHostedHost(h)) {
     const stored = loadStoredVariant();
     if (isSiteVariant(stored)) return stored;
     return buildVariant;

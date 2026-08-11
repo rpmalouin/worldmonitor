@@ -65,6 +65,12 @@ services:
       LLM_MODEL: "${LLM_MODEL:-}"
       GROQ_API_KEY: "${GROQ_API_KEY:-}"
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      # Seed-only refresh auth for the resilience ranking recompute (must match
+      # the value the seeder holds; the handler rejects refresh without it).
+      WORLDMONITOR_SEED_REFRESH_KEY: "${WORLDMONITOR_SEED_REFRESH_KEY:-}"
+      # Signs the wm-session cookie the browser needs for gated RPC endpoints
+      # (risk scores, CII). Without it sessions 503 and gated panels go UNAVAILABLE.
+      WM_SESSION_SECRET: "${WM_SESSION_SECRET:-}"
       # Data source API keys (optional — features degrade gracefully)
       AISSTREAM_API_KEY: "${AISSTREAM_API_KEY:-}"
       FINNHUB_API_KEY: "${FINNHUB_API_KEY:-}"

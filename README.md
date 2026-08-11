@@ -114,8 +114,9 @@ Run the full stack — dashboard, Redis, REST proxy, and the AIS relay — in yo
 git clone https://github.com/koala73/worldmonitor.git
 cd worldmonitor
 cp .env.example .env
-# add your API keys and generate the 3 required secrets (table below)
+# add your API keys and generate the 5 required secrets (table below)
 docker compose up -d --build
+npm ci                 # host deps for the seeders (required — see below)
 ./scripts/run-seeders.sh   # populate the data panels
 ```
 
@@ -128,12 +129,14 @@ Open `http://localhost:3000`.
 | `REDIS_PASSWORD` | Redis AUTH password (`--requirepass`) | `openssl rand -hex 32` |
 | `REDIS_TOKEN` | Bearer token for the Redis REST proxy | `openssl rand -hex 32` |
 | `RELAY_SHARED_SECRET` | Authenticates every request between the dashboard and the AIS relay | `openssl rand -hex 32` |
+| `WM_SESSION_SECRET` | Signs the browser session cookie (gated RPC panels show `UNAVAILABLE` without it) | `openssl rand -hex 32` |
+| `WORLDMONITOR_SEED_REFRESH_KEY` | Authenticates the resilience-ranking refresh (COUNTRY INSTABILITY / STRATEGIC RISK) | `openssl rand -hex 32` |
 
 **Secure by default.** The compose file ships hardened: the dashboard binds to `127.0.0.1` only (to reach it from other machines on your LAN, set `WM_BIND_IP` — e.g. your host's LAN address — and optional `WM_PORT` in `.env`; the dashboard has no auth wall of its own, so put a reverse proxy / forward-auth in front when exposing it beyond your trusted network). Every container runs a read-only rootfs with writes confined to a `/tmp` tmpfs, drops all Linux capabilities except the minimum each process needs (`CHOWN`/`SETUID`/`SETGID` for Redis, `NET_BIND_SERVICE` for the port-80 proxy), refuses to acquire new privileges, and caps process counts to contain runaway workers.
 
-**Local AI.** The dashboard runs fully on a local Ollama instance (`OLLAMA_API_URL=http://<host>:11434`, `OLLAMA_MODEL=qwen3:14b`) — no cloud spend. The provider fallback order is free-first: **Ollama → Groq → OpenRouter**, so a self-hosted instance only touches a paid quota if every cheaper provider fails. Point `OLLAMA_MODEL` at anything you have pulled (`gemma3:12b`, `llama3.1:8b`, `qwen3:8b`, …).
+**Local AI.** The dashboard runs fully on a local Ollama instance (`OLLAMA_API_URL=http://<host>:11434`, `OLLAMA_MODEL=llama3.1:8b`) — no cloud spend. The provider fallback order is free-first: **Ollama → Groq → OpenRouter**, so a self-hosted instance only touches a paid quota if every cheaper provider fails. Use a **non-reasoning instruct model** here (the app sends `think:false` on utility calls, which reasoning models like `qwen3` ignore, yielding empty replies that fall back to cloud); `llama3.1:8b`, `gemma3:12b`, and `gpt-oss:20b` all work.
 
-**Data.** Most panels are populated by the host-side seeder suite (`./scripts/run-seeders.sh`), which sources its bearer token from `.env` automatically and writes through the REST proxy on `127.0.0.1:8079`. The AIS relay also inline-seeds market, military, corridor, and spending data on its own cadence. `/api/health` reporting `EMPTY`/`UNHEALTHY` keys is expected until a seeder has written them.
+**Data.** Most panels are populated by the host-side seeder suite (`./scripts/run-seeders.sh`), which sources its bearer token from `.env` automatically and writes through the REST proxy on `127.0.0.1:8079`. The seeders run **on the host** and need its `node_modules` installed (`npm ci`) — without that, the AI/risk seeders crash with `ERR_MODULE_NOT_FOUND` and those panels stay `UNAVAILABLE`. The AIS relay also inline-seeds market, military, corridor, and spending data on its own cadence. `/api/health` reporting `EMPTY`/`UNHEALTHY` keys is expected until a seeder has written them.
 
 See [SELF_HOSTING.md](SELF_HOSTING.md) for API-key wiring, per-seeder tuning, cron scheduling, and troubleshooting.
 
